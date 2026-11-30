@@ -13,7 +13,7 @@ SCENARIOS = {
                  r'DATA_TX .*len=9 .*outstanding=', r'DATA_TX .*outstanding=(?:24|36|48)'],
     'data-loss': [r'DATA_DISCARD .*seq=2', r'ACK_TX ack=2', r'RETX seq=2',
                   r'TEST_RESULT .*status=SUCCESS', r'TEST_RECEIVER_RESULT consumed=1201 mismatches=0'],
-    'ack-loss': [r'TEST_DROP .*', r'ACK_RX ack=26', r'TEST_RESULT .*status=SUCCESS',
+    'ack-loss': [r'TEST_DROP .*flags=2 .*ack=14 len=0', r'TEST_RESULT .*status=SUCCESS',
                  r'TEST_RECEIVER_RESULT consumed=1201 mismatches=0'],
     'flow': [r'ACK_TX ack=130 wnd=0', r'TEST_DROP .*', r'ACK_TX ack=130 wnd=(?!0)',
              r'TEST_RESULT .*requested=300 accepted=300 acknowledged=300 status=SUCCESS',
@@ -51,6 +51,7 @@ def main():
         allocations = len(re.findall(r'\bALLOC ', output))
         allocation_ok = allocations == expected_allocations
         control_retries_ok = True
+        ack_loss_ok = True
 
         if name == 'syn-loss':
             control_retries_ok = len(re.findall(r'\bSYN_RETX ', output)) >= 1
@@ -58,6 +59,14 @@ def main():
             control_retries_ok = len(re.findall(r'\bSYN_ACK_TX ', output)) >= 2
         elif name == 'close-ack-loss':
             control_retries_ok = len(re.findall(r'\bFIN_RETX ', output)) >= 1
+
+        # Check the exact ACK selected by ack_loss(), then require a later
+        # cumulative ACK whose numeric value is strictly greater than 14.
+        # Comparing numbers avoids treating ACK 262 as the text prefix ACK 26.
+        if name == 'ack-loss':
+            selected_drops = re.findall(r'TEST_DROP .*flags=2 .*ack=14 len=0', output)
+            received_acks = [int(value) for value in re.findall(r'\bACK_RX ack=(\d+)', output)]
+            ack_loss_ok = len(selected_drops) == 1 and any(value > 14 for value in received_acks)
 
         flow_events_ok = True
         if name == 'flow':
@@ -67,11 +76,13 @@ def main():
             reopen = re.search(r'ACK_TX ack=130 wnd=[1-9]', output)
             flow_events_ok = bool(zero and resumed and drop and reopen and zero.start() < resumed.start() < reopen.start() < drop.start())
 
-        status = 'PASS' if proc.returncode == 0 and not missing and ping_ok and allocation_ok and control_retries_ok and flow_events_ok else 'FAIL'
+        status = 'PASS' if proc.returncode == 0 and not missing and ping_ok and allocation_ok and control_retries_ok and flow_events_ok and ack_loss_ok else 'FAIL'
         rows.append((name, status, proc.returncode, missing, ping_ok, output))
         print ' ', status, 'exit=', proc.returncode, 'route-check=', ping_ok, 'allocations=', allocations
         for p in missing:
             print '  missing:', p
+        if name == 'ack-loss' and not ack_loss_ok:
+            print '  ACK-loss check failed: expected exactly one ACK=14 drop and a later cumulative ACK > 14'
 
     report = ['# Transport validation results', '', '',
               'Topology: `topo/line4.topo` (nodes 1-4, bidirectional links); noise: `noise/no_noise.txt`, but `noisy` uses `noise/moderate_noise.txt`.',
@@ -82,10 +93,23 @@ def main():
         lines = output.splitlines()
         markers = [r'Node 1 received ping reply from 4: route-check', r'TEST_OPEN', r'SYN_TX', r'SYN_ACK_TX',
                    r'STATE ESTABLISHED', r'ALLOC ', r'TEST_DROP ', r'DATA_DISCARD ', r'RETX ', r'TIMEOUT ',
-                   r'ACK_RX ack=26', r'ACK_TX ack=2 wnd=', r'ACK_TX ack=130 wnd=0', r'ACK_TX ack=130 wnd=[1-9]',
+                   r'ACK_TX ack=2 wnd=', r'ACK_TX ack=130 wnd=0', r'ACK_TX ack=130 wnd=[1-9]',
                    r'SYN_RETX ', r'FIN_RETX ', r'TEST_RESULT ', r'TEST_RECEIVER_RESULT ', r'FAILURE ', r'CLEANUP ']
         if name == 'baseline':
             markers += [r'DATA_TX .*outstanding=(?:24|36|48)', r'DATA_TX .*len=9 ']
+        if name == 'ack-loss':
+            markers = [marker for marker in markers if marker != r'TEST_DROP ']
+            markers.append(r'TEST_DROP .*flags=2 .*ack=14 len=0')
+            # Include the actual later cumulative ACK value, not a substring
+            # match that could confuse ACK 262 with ACK 26.
+            later_ack = None
+            for line in lines:
+                match = re.search(r'\bACK_RX ack=(\d+)', line)
+                if match and int(match.group(1)) > 14:
+                    later_ack = line
+                    break
+            if later_ack:
+                markers.append(re.escape(later_ack.strip()))
 
         evidence = []
         for marker in markers:

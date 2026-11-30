@@ -51,7 +51,7 @@ implementation {
             return FALSE;
         }
         dropRuleArmed = FALSE;
-        dbg(TRANSPORT_CHANNEL,"t=%lu node=%hu TEST_DROP src=%hu:%hhu dst=%hu:%hhu flags=%hhu seq=%hu ack=%hu len=%hhu\n", (uint32_t)call Clock.getNow(), TOS_NODE_ID, packet->src,payload[0], packet->dest,payload[1], flags, ((uint16_t)payload[3] << 8) | payload[4], ((uint16_t)payload[5] << 8) | payload[6], length);
+        dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu TEST_DROP src=%hu:%hhu dst=%hu:%hhu flags=%hhu seq=%hu ack=%hu len=%hhu\n", (uint32_t)call Clock.getNow(), TOS_NODE_ID, packet->src,payload[0], packet->dest,payload[1], flags, ((uint16_t)payload[3] << 8) | payload[4], ((uint16_t)payload[5] << 8) | payload[6], length);
         return TRUE;
     }
 
@@ -67,7 +67,7 @@ implementation {
         dropAcknowledgment = acknowledgment;
         dropSkip = (occurrence > 0) ? (occurrence - 1) : 0;
         dropRuleArmed = TRUE;
-        dbg(TRANSPORT_CHANNEL,"t=%lu node=%hu TEST_DROP_ARM src=%hu:%hhu dst=%hu:%hhu flags=%hhu\n", (uint32_t)call Clock.getNow(),TOS_NODE_ID,source,sourcePort,destination,destinationPort,flags);
+        dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu TEST_DROP_ARM src=%hu:%hhu dst=%hu:%hhu flags=%hhu\n", (uint32_t)call Clock.getNow(), TOS_NODE_ID, source, sourcePort, destination, destinationPort, flags);
     }
 
     // Check and record the sender/sequence/protocol key, matching the bounded

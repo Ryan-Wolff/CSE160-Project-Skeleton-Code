@@ -36,9 +36,9 @@ implementation {
         ST_OPEN = 4,
         ST_FIN_WAIT = 5,
         ST_TIME_WAIT = 6,
-        F_SYN = 1,
-        F_ACK = 2,
-        F_FIN = 4,
+        F_SYN = 1, // 1 << 0
+        F_ACK = 2, // 1 << 1
+        F_FIN = 4, // 1 << 2
         HDR = 9
     };
 
@@ -97,7 +97,7 @@ implementation {
 
     // Bytes of rx[] still free; advertised to the peer as the receive window
     uint8_t recvWindow(conn_t *conn) {
-        return conn->rxLen >= CAP ? 0 : CAP-conn->rxLen;
+        return conn->rxLen >= CAP ? 0 : CAP - conn->rxLen;
     }
 
     // Find an established (non-listener) socket by 4-tuple
@@ -142,38 +142,38 @@ implementation {
     error_t emit(conn_t *conn, uint8_t flags, uint16_t seq, uint16_t ackNum, uint8_t *data, uint8_t len) {
         uint8_t payload[PACKET_MAX_PAYLOAD_SIZE], i;
 
-        if (len>DATA_MAX || HDR+len>PACKET_MAX_PAYLOAD_SIZE)
+        if (len > DATA_MAX || HDR + len > PACKET_MAX_PAYLOAD_SIZE)
             return FAIL;
 
         memset(payload, 0, sizeof(payload));
-        payload[0] = conn->localPort; payload[1] = conn->remotePort;
+        payload[0] = conn->localPort;
+        payload[1] = conn->remotePort;
         payload[2] = flags;
         put16(payload, 3, seq);
         put16(payload, 5, ackNum);
         payload[7] = recvWindow(conn);
         payload[8] = len;
         for (i = 0; i < len; i++)
-            payload[HDR+i] = data[i];
+            payload[HDR + i] = data[i];
 
         return call IP.sendTransport(conn->remote, payload);
     }
 
     // Cumulative ACK of rcvNxt, also carrying the current receive window
     void sendAck(conn_t *conn) {
-        if (emit(conn,F_ACK,conn->sndNxt,conn->rcvNxt,NULL,0) == SUCCESS)
-            dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu %hu:%hhu<-%hu:%hhu ACK_TX ack=%hu wnd=%hhu\n",(uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->rcvNxt, recvWindow(conn));
+        if (emit(conn, F_ACK, conn->sndNxt, conn->rcvNxt, NULL, 0) == SUCCESS)
+            dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu %hu:%hhu<-%hu:%hhu ACK_TX ack=%hu wnd=%hhu\n", (uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->rcvNxt, recvWindow(conn));
     }
 
     // Server reply to SYN: seq is ISS, ack is the client's SYN + 1
     void sendSynAck(conn_t *conn) {
-        if (emit(conn,F_SYN|F_ACK,conn->sndISS,conn->rcvNxt,NULL,0) == SUCCESS) {
+        if (emit(conn, F_SYN | F_ACK, conn->sndISS, conn->rcvNxt, NULL, 0) == SUCCESS) {
             conn->deadline = (uint32_t)now() + RTO;
             dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu %hu:%hhu<-%hu:%hhu SYN_ACK_TX seq=%hu ack=%hu\n",(uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->sndISS, conn->rcvNxt);
         }
     }
 
-    // Both sides have finished; keep the 4-tuple until TIME_WAIT expires so a
-    // delayed FIN/ACK does not spawn a new connection
+    // Both sides have finished; keep the 4-tuple until TIME_WAIT expires so a delayed FIN/ACK does not spawn a new connection
     void finishTimeWait(conn_t *conn) {
         conn->state = ST_TIME_WAIT;
         conn->deadline = (uint32_t)now() + TIME_WAIT_MS;
@@ -190,9 +190,10 @@ implementation {
         if (conn->state != ST_OPEN && conn->state != ST_FIN_WAIT)
             return;
 
-        outstanding = conn->sndNxt-conn->sndUna;
+        outstanding = conn->sndNxt - conn->sndUna;
+
         allowed = conn->peerWnd;
-        if (allowed>conn->sendWindow)
+        if (allowed > conn->sendWindow)
             allowed = conn->sendWindow;
 
         // New data starts after the in-flight prefix (txBase + txFlight)
@@ -205,10 +206,10 @@ implementation {
             if (!chunkLen)
                 break;
 
-            for (i = 0;i<chunkLen;i++)
+            for (i = 0; i < chunkLen; i++)
                 tmp[i] = conn->tx[(conn->txBase + conn->txFlight + i) % CAP];
 
-            if (emit(conn,0,conn->sndNxt,0,tmp,(uint8_t)chunkLen) != SUCCESS)
+            if (emit(conn, 0, conn->sndNxt, 0, tmp, (uint8_t)chunkLen) != SUCCESS)
                 break;
 
             dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu %hu:%hhu->%hu:%hhu DATA_TX seq=%hu len=%hu outstanding=%hu peerWnd=%hu\n",(uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->sndNxt, chunkLen, outstanding + chunkLen, allowed);
@@ -219,7 +220,7 @@ implementation {
             conn->deadline = (uint32_t)now() + RTO;
         }
 
-        // FIN consumes one sequence number after every data byte is ACKed
+        // If close was requested, send FIN only after there are no unsent or unacknowledged data bytes. FIN consumes one sequence number and moves the connection to FIN_WAIT
         if (conn->closeRequested && !conn->txLen && !conn->txFlight && !conn->finSent && !conn->finAcked) {
             conn->finSeq = conn->sndNxt;
             if (emit(conn, F_FIN, conn->finSeq, 0, NULL, 0) == SUCCESS) {
@@ -243,23 +244,35 @@ implementation {
     // dataAccepted is capped so the test client cannot enqueue past 32764
     uint16_t queueBytes(conn_t *conn, uint8_t *data, uint16_t len) {
         uint16_t queued = 0, remaining;
-        remaining = conn->dataAccepted>=32764?0:32764-conn->dataAccepted;
-        if (len>remaining)len = remaining;
-        while(queued<len&&conn->txUsed<CAP) { conn->tx[(conn->txBase+conn->txUsed)%CAP] = data[queued++]; conn->txUsed++; conn->txLen++; }
+        remaining = (conn->dataAccepted >= 32764) ? 0 : (32764 - conn->dataAccepted);
+
+        if (len > remaining)
+            len = remaining;
+
+        while (queued < len && conn->txUsed < CAP) {
+            conn->tx[(conn->txBase+conn->txUsed) % CAP] = data[queued++];
+            conn->txUsed++;
+            conn->txLen++;
+        }
+
         conn->dataAccepted += queued;
-        pump(conn); return queued;
+        pump(conn);
+        return queued;
     }
 
     // Bind only on this node, and only before listen/connect
+    // Validates that the socket is unused for connection setup, binds to this node's address, and records the local port
     error_t bindConn(socket_t fd, socket_addr_t *addr) {
         if (fd >= NCONN || !conns[fd].used || conns[fd].state != ST_CLOSED || addr->addr != TOS_NODE_ID || addr->port == 0)
             return FAIL;
+
         conns[fd].local = addr->addr;
         conns[fd].localPort = addr->port;
         return SUCCESS;
     }
 
     // Client handshake: SYN consumes one sequence number (ISS = 1)
+    // Validates the peer and tuple, sets the client's initial sequence number to 1, changes state to SYN_SENT, sends SYN, and sets the timeout
     error_t connectConn(socket_t fd, socket_addr_t *addr) {
         if (fd >= NCONN || !conns[fd].used || conns[fd].localPort == 0 || addr->addr == 0
             || addr->addr > 255 || addr->port == 0)
@@ -285,6 +298,10 @@ implementation {
         return SUCCESS;
     }
 
+    // Removes available bytes from the receive ring buffer
+    // After reading, send an ACK advertising the newly opened window and enable
+    // periodic window probes in case that update is lost
+    // A failed connection record is freed after its unread bytes are drained
     uint16_t readConn(socket_t fd, uint8_t *buf, uint16_t len) {
         uint16_t copied = 0;
         conn_t *conn;
@@ -334,6 +351,7 @@ implementation {
         return bindConn(fd, addr);
     }
 
+    // Turn bound socket into a listener
     command error_t Transport.listen(socket_t fd) {
         if (fd >= NCONN || !conns[fd].used || conns[fd].localPort == 0)
             return FAIL;
@@ -370,7 +388,7 @@ implementation {
     }
 
     command uint16_t Transport.read(socket_t fd, uint8_t *buff, uint16_t bufflen) {
-        return readConn(fd,buff,bufflen);
+        return readConn(fd, buff, bufflen);
     }
 
     command error_t Transport.close(socket_t fd) {
@@ -449,7 +467,7 @@ implementation {
     }
 
     command error_t Transport.testClose(uint16_t client, uint16_t server, uint8_t src, uint8_t dst) {
-        int8_t connId = lookup(client,src,server,dst);
+        int8_t connId = lookup(client, src, server, dst);
         if (connId < 0)
             return FAIL;
 
@@ -459,7 +477,7 @@ implementation {
     // Pause the server-side consumer so rx[] fills and the advertised window
     // shrinks (used to test zero-window / window-update behavior)
     command error_t Transport.testPause(uint16_t client, uint16_t server, uint8_t src, uint8_t dst, bool pause) {
-        int8_t connId = lookup(server,dst,client,src);
+        int8_t connId = lookup(server, dst, client, src);
         uint8_t i, slot = 255;
         if (connId < 0) {
             // Connection is not open yet: remember the pause until SYN is accepted
@@ -540,7 +558,7 @@ implementation {
 
         // Header src/dst ports are from the sender's view, so they swap here
         connId = lookup(packet->dest, payload[1], packet->src, payload[0]);
-        if (connId<0&&(flags&F_SYN)) {
+        if (connId < 0 && (flags & F_SYN)) {
             // Only a matching listener may create a connected record. Repeated SYNs
             // match the pending tuple above and retransmit its original SYN-ACK
             bool listening=FALSE;
@@ -620,7 +638,9 @@ implementation {
                 // Ignore stale window updates. During SYN_RCVD also require the
                 // ACK's seq to match rcvNxt so a stray ACK cannot open us
                 if (ackNum >= conn->peerWndAck && (conn->state != ST_SYN_RCVD || seq == conn->rcvNxt)) {
-                    conn->peerWnd=payload[7];conn->peerWndAck=ackNum;}
+                    conn->peerWnd=payload[7];
+                    conn->peerWndAck=ackNum;
+                }
                 ackedBytes = ackNum-conn->sndUna;
                 // Server: client's ACK of our SYN-ACK establishes the connection
                 // The client may have queued data after sending the final
@@ -708,12 +728,12 @@ implementation {
                 conn_t *conn = &conns[i];
                 // Test client: generate a byte stream of 0,1,2,... up to testLength
                 if (conn->testClient && !conn->producerStopped && conn->state == ST_OPEN && conn->produced < conn->testLength) {
-                    count = conn->testLength-conn->produced;
+                    count = conn->testLength - conn->produced;
                     if (count > sizeof(user))
                         count = sizeof(user);
                     for (k = 0; k < count; k++)
                         user[k] = (uint8_t)((conn->produced + k) & 0xff);
-                    k = queueBytes(conn, user,count);
+                    k = queueBytes(conn, user, count);
                     conn->produced += k;
                     conn->accepted += k;
                     if (k)
