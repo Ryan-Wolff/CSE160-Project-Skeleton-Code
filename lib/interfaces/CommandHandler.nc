@@ -12,4 +12,10 @@ interface CommandHandler{
    event void testDrop(uint16_t source, uint16_t destination, uint8_t srcPort, uint8_t dstPort, uint8_t flags, bool matchSeq, uint16_t sequence, bool matchAck, uint16_t acknowledgment, uint8_t occurrence);
    event void setAppServer();
    event void setAppClient();
+   event void streamServer(uint16_t node, uint8_t port);
+   event void streamClient(uint16_t node, uint8_t localPort, uint16_t peer, uint8_t peerPort, uint8_t tag);
+   event void streamStart(uint16_t node, uint8_t localPort);
+   event void streamPause(uint16_t server, uint8_t serverPort, uint16_t client, uint8_t clientPort, bool paused);
+   event void streamHold(uint16_t node, uint8_t localPort);
+   event void streamContinue(uint16_t node, uint8_t localPort);
 }

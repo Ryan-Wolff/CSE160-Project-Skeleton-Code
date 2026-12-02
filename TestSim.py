@@ -19,6 +19,13 @@ class TestSim:
     CMD_TEST_PAUSE=11
     CMD_TEST_RESUME=12
     CMD_TEST_DROP=13
+    CMD_STREAM_SERVER=14
+    CMD_STREAM_CLIENT=15
+    CMD_STREAM_START=16
+    CMD_STREAM_PAUSE=17
+    CMD_STREAM_RESUME=18
+    CMD_STREAM_HOLD=19
+    CMD_STREAM_CONTINUE=20
 
     # CHANNELS - see includes/channels.h
     COMMAND_CHANNEL="command";
@@ -33,6 +40,10 @@ class TestSim:
 
     # Project 3
     TRANSPORT_CHANNEL="transport";
+
+    # Project 4
+    PROJECT4_SOCKET_CHANNEL="project4-socket";
+    PROJECT4_APP_CHANNEL="project4-app";
 
     # Personal Debuggin Channels for some of the additional models implemented.
     HASHMAP_CHANNEL="hashmap";
@@ -120,13 +131,17 @@ class TestSim:
 
     # Generic Command
     def sendCMD(self, ID, dest, payloadStr):
-        self.msg.set_dest(dest);
-        self.msg.set_id(ID);
-        self.msg.setString_payload(payloadStr)
-
-        self.pkt.setData(self.msg.data)
-        self.pkt.setDestination(dest)
-        self.pkt.deliver(dest, self.t.time()+5)
+        # Each scheduled command needs its own packet object. Reusing self.pkt
+        # lets later same-tick commands overwrite the earlier command payload.
+        msg = CommandMsg()
+        pkt = self.t.newPacket()
+        pkt.setType(msg.get_amType())
+        msg.set_dest(dest)
+        msg.set_id(ID)
+        msg.setString_payload(payloadStr)
+        pkt.setData(msg.data)
+        pkt.setDestination(dest)
+        pkt.deliver(dest, self.t.time() + 5)
 
     def ping(self, source, dest, msg):
         self.sendCMD(self.CMD_PING, source, "{0}{1}".format(chr(dest),msg));
@@ -137,16 +152,20 @@ class TestSim:
     def routeDMP(self, destination):
         self.sendCMD(self.CMD_ROUTE_DUMP, destination, "routing command");
 
-    def sendRawCMD(self, commandID, target, values):
-        self.msg.set_dest(target)
-        self.msg.set_id(commandID)
-        for i in range(25):
-            self.msg.setElement_payload(i, 0)
-        for i in range(len(values)):
-            self.msg.setElement_payload(i, values[i] & 0xff)
-        self.pkt.setData(self.msg.data)
-        self.pkt.setDestination(target)
-        self.pkt.deliver(target, self.t.time()+5)
+    def sendRawCMD(self, commandID, targetNode, payloadBytes):
+        """Send a command with an explicit byte payload to one simulator node."""
+        msg = CommandMsg()
+        pkt = self.t.newPacket()
+        pkt.setType(msg.get_amType())
+        msg.set_dest(targetNode)
+        msg.set_id(commandID)
+        for payloadIndex in range(25):
+            msg.setElement_payload(payloadIndex, 0)
+        for payloadIndex in range(len(payloadBytes)):
+            msg.setElement_payload(payloadIndex, payloadBytes[payloadIndex] & 0xff)
+        pkt.setData(msg.data)
+        pkt.setDestination(targetNode)
+        pkt.deliver(targetNode, self.t.time() + 5)
 
     def cmdTestServer(self, serverAddress, listenPort):
         self.sendRawCMD(self.CMD_TEST_SERVER, serverAddress,
@@ -173,6 +192,39 @@ class TestSim:
         self.sendRawCMD(self.CMD_TEST_RESUME, serverAddress,
                         [(clientAddress >> 8), clientAddress & 255,
                          (serverAddress >> 8), serverAddress & 255, srcPort, destPort])
+
+    def cmdStreamServer(self, nodeID, listenPort):
+        """Ask nodeID to listen for stream connections on listenPort."""
+        self.sendRawCMD(self.CMD_STREAM_SERVER, nodeID, [(nodeID >> 8), nodeID & 255, listenPort])
+
+    def cmdStreamClient(self, clientNode, localPort, serverNode, serverPort, connectionTag):
+        """Create a tagged client socket from clientNode to a server endpoint."""
+        if isinstance(connectionTag, str):
+            connectionTag = ord(connectionTag)
+        self.sendRawCMD(self.CMD_STREAM_CLIENT, clientNode, [(clientNode >> 8), clientNode & 255,
+                        (serverNode >> 8), serverNode & 255, localPort, serverPort, connectionTag])
+
+    def cmdStreamStart(self, nodeID, localPort):
+        """Start the stream producer bound to localPort on nodeID."""
+        self.sendRawCMD(self.CMD_STREAM_START, nodeID, [(nodeID >> 8), nodeID & 255, localPort])
+
+    def cmdStreamPause(self, serverNode, serverPort, clientNode, clientPort):
+        """Pause reads on the server-side stream matching the client endpoint."""
+        self.sendRawCMD(self.CMD_STREAM_PAUSE, serverNode, [(serverNode >> 8), serverNode & 255,
+                        (clientNode >> 8), clientNode & 255, serverPort, clientPort])
+
+    def cmdStreamResume(self, serverNode, serverPort, clientNode, clientPort):
+        """Resume reads on the server-side stream matching the client endpoint."""
+        self.sendRawCMD(self.CMD_STREAM_RESUME, serverNode, [(serverNode >> 8), serverNode & 255,
+                        (clientNode >> 8), clientNode & 255, serverPort, clientPort])
+
+    def cmdStreamHold(self, nodeID, localPort):
+        """Hold the designated client after its first echoed message."""
+        self.sendRawCMD(self.CMD_STREAM_HOLD, nodeID, [(nodeID >> 8), nodeID & 255, localPort])
+
+    def cmdStreamContinue(self, nodeID, localPort):
+        """Allow the held client to send its short follow-up message."""
+        self.sendRawCMD(self.CMD_STREAM_CONTINUE, nodeID, [(nodeID >> 8), nodeID & 255, localPort])
 
     def cmdTestDrop(self, intermediate, source, destination, srcPort, dstPort,
                     flags, sequence=None, acknowledgment=None, occurrence=1):

@@ -1,0 +1,65 @@
+Project 4 Scenario B - PASS
+Command: python project4Test.py b
+Full simulator output: scenario-b.full.log
+
+Checks:
+PASS route pings 1 to both servers
+PASS route pings 1 to both servers
+PASS server 3 accepted node 1 port 10
+PASS server 4 accepted node 1 port 11
+PASS both servers echoed 256 bytes
+PASS both clients closed successfully
+PASS both streams make progress before first completion
+PASS invalid descriptor result
+PASS empty accept would-block result
+PASS occupied bind result
+PASS descriptor exhaustion result
+PASS would-block distinguished from EOF
+PASS EOF reported after buffered bytes drain
+PASS message newline boundary parsed at 256 bytes
+PASS 7-byte client read capacity used
+PASS 19-byte client read capacity used
+PASS no echo mismatches or premature EOF
+PASS partial positive write observed
+
+Selected simulator evidence:
+0:0:35.870224228 DEBUG (1): Node 1 received ping reply from 3: P4-route-1-to-3
+0:0:35.989807355 DEBUG (1): Node 1 received ping reply from 4: P4-route-1-to-4
+0:0:38.005859518 DEBUG (3): node=3 API invalid-fd read=-2 expected=-2
+0:0:38.005859518 DEBUG (3): node=3 API occupied-bind=-4 expected=-4
+0:0:38.005859518 DEBUG (3): node=3 fd=0 LISTEN local=3:41 backlog=2
+0:0:38.005859518 DEBUG (3): node=3 fd=0 API accept-empty=-1 expected=-1
+0:0:38.005859518 DEBUG (3): node=3 API descriptor-exhaustion=255 expected=255
+0:0:38.005859518 DEBUG (4): node=4 API invalid-fd read=-2 expected=-2
+0:0:38.005859518 DEBUG (4): node=4 API occupied-bind=-4 expected=-4
+0:0:38.005859518 DEBUG (4): node=4 fd=0 LISTEN local=4:41 backlog=2
+0:0:38.005859518 DEBUG (4): node=4 fd=0 API accept-empty=-1 expected=-1
+0:0:38.005859518 DEBUG (4): node=4 API descriptor-exhaustion=255 expected=255
+0:0:39.006836171 DEBUG (1): node=1 fd=0 CONNECTING local=1:10 remote=3:41 tag=D
+0:0:39.006836191 DEBUG (1): node=1 fd=1 CONNECTING local=1:11 remote=4:41 tag=E
+0:0:39.820419551 DEBUG (1): t=40776 node=1 STATE ESTABLISHED conn=1:10->3:41
+0:0:39.983398590 DEBUG (1): node=1 fd=0 ESTABLISHED local=1:10 remote=3:41
+0:0:40.308944963 DEBUG (1): t=41276 node=1 STATE ESTABLISHED conn=1:11->4:41
+0:0:40.471679840 DEBUG (1): node=1 fd=1 ESTABLISHED local=1:11 remote=4:41
+0:0:40.773514057 DEBUG (3): t=41752 node=3 STATE ESTABLISHED conn=3:41<-1:10
+0:0:40.934570732 DEBUG (3): node=3 fd=1 ACCEPT local=3:41 remote=1:10
+0:0:41.062774931 DEBUG (4): t=42048 node=4 STATE ESTABLISHED conn=4:41<-1:11
+0:0:41.422852115 DEBUG (4): node=4 fd=1 ACCEPT local=4:41 remote=1:11
+0:0:44.377929840 DEBUG (1): node=1 fd=0 WRITE requested=31 accepted=31 total=31/256
+0:0:44.377929840 DEBUG (1): node=1 fd=1 WRITE requested=31 accepted=31 total=31/256
+0:0:46.331054840 DEBUG (1): node=1 fd=0 WRITE requested=31 accepted=16 total=140/256
+0:0:46.819336090 DEBUG (1): node=1 fd=0 ECHO_READ capacity=19 count=12 total=12
+0:0:48.772461090 DEBUG (1): node=1 fd=1 ECHO_READ capacity=7 count=7 total=7
+0:15:23.747070732 DEBUG (3): node=3 fd=1 MESSAGE_BOUNDARY bytes=256
+0:16:24.807617340 DEBUG (1): node=1 fd=0 ECHO_READ capacity=19 count=4 total=256
+0:16:30.641602115 DEBUG (4): node=4 fd=1 MESSAGE_BOUNDARY bytes=256
+0:17:11.657227115 DEBUG (4): node=4 fd=1 EOF after-drain
+0:17:11.657227115 DEBUG (4): node=4 fd=1 SERVER_RESULT received=256 echoAccepted=256 status=OK
+0:17:27.770508232 DEBUG (3): node=3 fd=1 EOF after-drain
+0:17:27.770508232 DEBUG (3): node=3 fd=1 SERVER_RESULT received=256 echoAccepted=256 status=OK
+0:18:0.510742350 DEBUG (1): t=1106443 node=1 CLEANUP conn=1:10<-3:41 TIME_WAIT expired
+0:18:0.510742360 DEBUG (1): node=1 fd=0 ECHO_OK bytes=256 close=complete
+0:18:6.588867597 DEBUG (3): t=1112667 node=3 CLEANUP conn=3:41<-1:10 TIME_WAIT expired
+0:18:16.135742330 DEBUG (1): t=1122443 node=1 CLEANUP conn=1:11<-4:41 TIME_WAIT expired
+0:18:16.135742340 DEBUG (1): node=1 fd=1 ECHO_OK bytes=256 close=complete
+0:18:21.725586480 DEBUG (4): t=1128167 node=4 CLEANUP conn=4:41<-1:11 TIME_WAIT expired

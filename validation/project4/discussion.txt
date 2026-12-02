@@ -1,0 +1,56 @@
+PROJECT 4 DISCUSSION
+====================
+
+1. Why is the listener separate from accepted descriptors? How can accepted
+   sockets share a local port, and how is a completed unaccepted connection
+   remembered?
+
+The listener remains available to accept later connections; each accept
+returns a distinct connected descriptor so application I/O and close on one
+peer cannot replace or stop the listener. Two children may share server port
+41 because incoming packets are matched by the full local/remote node and port
+tuple, not by the local port alone. During setup, the transport allocates a
+child record as soon as a SYN matches the listener. Its `listenerId` links it
+to the listener, its state records handshake progress, and `appAccepted` stays
+false. After the handshake opens it, accept() finds that table entry, returns
+its descriptor once, and marks it accepted. Thus a completed child waits in
+the table even if accept() is called later.
+
+2. Why can a 256-byte message take several writes, packets, and reads? How
+   does the app handle partial writes and a message spanning reads?
+
+The app offers at most 31 bytes per write, the transport send/receive rings
+hold 128 bytes, and the 29-byte packet budget leaves 12 application bytes in
+each transport packet (8 packet-header bytes plus a 9-byte transport header).
+Radio flow control and available ring space can make write accept fewer than
+31 bytes. The client advances its source offset by only the returned count and
+retries the suffix. It reads echoes concurrently in 7- or 19-byte capacities
+and checks each byte against the expected value at its stream offset. On the
+server, a per-socket message byte counter persists between reads; it resets
+only when LF arrives, so the boundary is recognized even if split across
+reads or accompanied by other bytes.
+
+3. How are would-block, EOF, and connection failure distinguished? What if an
+   empty receive buffer always meant EOF?
+
+Positive-length read with no bytes on an open connection returns
+`SOCKET_WOULD_BLOCK` (-1); the app retries on a later timer tick. It returns
+`SOCKET_EOF` (-7) only after peer FIN and after all buffered bytes are
+consumed. An asynchronous transport failure is reported by
+`SOCKET_CONN_FAILED` (-6) and status 254; an invalid descriptor is a separate
+result/status. If an empty buffer meant EOF, normal network delay or temporary
+lack of data would look like permanent close. Clients could stop before the
+echo arrived, and servers could discard live connections.
+
+4. How is a slow consumer or closing connection isolated? Name one simplifying
+   design choice.
+
+Every stream has separate transport rings, retry state, and app progress. A
+paused server stops reading only that accepted descriptor; its advertised
+window eventually reaches zero and applies backpressure to that peer. The
+timer still visits other sockets, and their reads, writes, and ACK processing
+continue. Closing a connected descriptor requests its own FIN exchange and
+retains that tuple through TIME_WAIT; it does not close the listener or a
+sibling. A simplifying choice was to use one fixed table for descriptors,
+connection state, and pending-accept bookkeeping instead of allocating a
+separate descriptor table and ready queue.

@@ -47,4 +47,8 @@ implementation {
     components TransportC;
     Node.Transport -> TransportC;
     TransportC.IP -> IPC;
+
+    components StreamAppC;
+    Node.StreamApp -> StreamAppC;
+    StreamAppC.Transport -> TransportC;
 }

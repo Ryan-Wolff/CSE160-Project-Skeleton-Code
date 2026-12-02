@@ -25,6 +25,7 @@ module Node {
    uses interface LinkState;
    uses interface IP;
    uses interface Transport;
+   uses interface StreamApp;
 }
 
 implementation {
@@ -116,6 +117,36 @@ implementation {
    event void CommandHandler.setAppServer(){}
 
    event void CommandHandler.setAppClient(){}
+
+   // Configure StreamApp to listen on the command's target node and port.
+   event void CommandHandler.streamServer(uint16_t nodeID, uint8_t listenPort) {
+      call StreamApp.listenServer(nodeID, listenPort);
+   }
+
+   // Create a client stream from the command's source endpoint to its peer.
+   event void CommandHandler.streamClient(uint16_t nodeID, uint8_t localPort, uint16_t peerNode, uint8_t peerPort, uint8_t messageTag) {
+      call StreamApp.openClient(nodeID, localPort, peerNode, peerPort, messageTag);
+   }
+   
+   // Begin producing data on the selected local stream socket.
+   event void CommandHandler.streamStart(uint16_t nodeID, uint8_t localPort) {
+      call StreamApp.start(nodeID, localPort);
+   }
+   
+   // Pause or resume reads for the server-side socket identified by its peer.
+   event void CommandHandler.streamPause(uint16_t serverNode, uint8_t serverPort, uint16_t clientNode, uint8_t clientPort, bool paused) {
+      call StreamApp.pause(serverNode, serverPort, clientNode, clientPort, paused);
+   }
+   
+   // Hold the selected client after its first message for close-isolation testing.
+   event void CommandHandler.streamHold(uint16_t nodeID, uint8_t localPort) {
+      call StreamApp.hold(nodeID, localPort);
+   }
+   
+   // Resume a held client so it can send its short follow-up message.
+   event void CommandHandler.streamContinue(uint16_t nodeID, uint8_t localPort) {
+      call StreamApp.continueWithShortMessage(nodeID, localPort);
+   }
 
    event void IP.pingReply(uint16_t source, uint8_t *payload) {
       dbg(GENERAL_CHANNEL, "Node %hu received ping reply from %hu: %s\n", TOS_NODE_ID, source, payload);

@@ -1,0 +1,51 @@
+PROJECT 4 DESIGN
+================
+
+Socket-to-transport mapping
+---------------------------
+TransportP owns the authoritative connection table. Each socket descriptor is
+the local index of one record in `conns[]`; that record stores protocol state,
+the local/remote four-tuple, sequence numbers, retry timers, and byte rings.
+The descriptor is never sent on the wire. Packet lookup uses the complete
+tuple (local node, local port, remote node, remote port), so equal ports on
+different peers remain independent. The table has six records per node,
+including listener records, and each record has 128-byte send and receive
+rings. A completed record remains allocated through TIME_WAIT to protect the
+tuple from delayed packets.
+
+Listener and accepted sockets
+-----------------------------
+listen() keeps its bound record as a listener and fixes its backlog at two.
+On an incoming SYN, TransportP first looks for an existing record by four-tuple
+to recognize retransmissions. Otherwise it finds the listener by local node
+and port, accounts for its unaccepted children, and allocates a separate child
+record with the same local endpoint and the new peer endpoint. That record
+tracks the handshake even before the application accepts it. `listenerId`
+identifies the owning listener, and `appAccepted` distinguishes an available
+child from one already returned. When the final handshake ACK opens the child,
+accept() scans the bounded table for an OPEN record matching the listener,
+returns its descriptor once, and marks it accepted. This table-scanning design
+avoids a second ready-queue allocation while retaining completed handshakes
+until accept runs. The listener stays active. Closing one child is isolated;
+closing the listener stops new accepts and leaves previously accepted children
+alone.
+
+Partial I/O and application scheduling
+--------------------------------------
+write() copies only the prefix that fits in the connection's transport-owned
+send ring and returns that count. The app advances by exactly the accepted
+prefix and retries the suffix; zero space is `SOCKET_WOULD_BLOCK`. ACKs remove
+only acknowledged bytes from the send ring. read() consumes an available
+in-order prefix, opening receive window space; an empty open stream is
+would-block, while EOF is returned only after peer FIN and after buffered data
+is drained.
+
+Each client creates the 256-byte test message from its own tag and offset,
+offers at most 31 bytes per service pass, and reads its echo during the same
+pass into a 7- or 19-byte buffer. The server has a 32-byte pending echo chunk
+and offset per accepted socket. It flushes that suffix before reading more, so
+a partial echo write cannot overwrite unaccepted bytes. A per-socket byte
+counter recognizes LF even when a message spans reads. One 500 ms app timer
+accepts ready children and visits every active app slot with bounded work;
+would-block on one stream does not stop the others. A separate 250 ms
+transport timer services ACK/window probes, retransmissions, and cleanup.

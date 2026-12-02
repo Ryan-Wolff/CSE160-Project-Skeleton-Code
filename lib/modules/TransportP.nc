@@ -21,10 +21,10 @@ implementation {
     // FIN, or a pure data segment. Sliding-window send is capped by the
     // smaller of the peer's advertised window and sendWindow
     enum {
-        NCONN = 6,                 // sockets this node can hold at once
+        NCONN = MAX_CONNECTION_RECORDS, // connection records and local descriptors
         CAP = 128,                 // circular send/recv buffer size
         FIXED_WND = 48,            // four full DATA_MAX segments in sliding mode
-        DATA_MAX = PACKET_MAX_PAYLOAD_SIZE-9, // max bytes after the header
+        DATA_MAX = PACKET_MAX_PAYLOAD_SIZE - 9, // max bytes after the header
         RTO = 5000,                // retransmission timeout in ms
         MAX_RETRIES = 8,           // give up after this many timeouts
         TIME_WAIT_MS = 15000,      // hold the 4-tuple after both FINs
@@ -43,8 +43,9 @@ implementation {
     };
 
     typedef struct conn {
-        bool used, isListener, serverSide, testClient, producerStopped, paused, closeRequested, finSent, finAcked, peerFin, failed, windowProbe;
-        uint8_t state, retries, localPort, remotePort, sendWindow;
+        bool used, isListener, serverSide, testClient, producerStopped, paused, closeRequested, finSent, finAcked, peerFin, failed, windowProbe, appAccepted, streamManaged;
+        uint8_t state, retries, localPort, remotePort, sendWindow, listenerId, backlog, retryLimit;
+        uint16_t rto;
         uint16_t sndISS; // initial send seq (SYN uses this)
         uint16_t sndUna; // sndUna: oldest unacked seq
         uint16_t sndNxt; // next seq to send
@@ -118,6 +119,9 @@ implementation {
                 memset(&conns[i], 0, sizeof(conn_t));
                 conns[i].used = TRUE;
                 conns[i].sendWindow = FIXED_WND;
+                conns[i].rto = RTO;
+                conns[i].retryLimit = MAX_RETRIES;
+                conns[i].listenerId = SOCKET_FD_NONE;
                 return i;
             }
         }
@@ -168,7 +172,7 @@ implementation {
     // Server reply to SYN: seq is ISS, ack is the client's SYN + 1
     void sendSynAck(conn_t *conn) {
         if (emit(conn, F_SYN | F_ACK, conn->sndISS, conn->rcvNxt, NULL, 0) == SUCCESS) {
-            conn->deadline = (uint32_t)now() + RTO;
+            conn->deadline = (uint32_t)now() + conn->rto;
             dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu %hu:%hhu<-%hu:%hhu SYN_ACK_TX seq=%hu ack=%hu\n",(uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->sndISS, conn->rcvNxt);
         }
     }
@@ -217,7 +221,7 @@ implementation {
             conn->txFlight += chunkLen;
             conn->txLen -= chunkLen;
             outstanding += chunkLen;
-            conn->deadline = (uint32_t)now() + RTO;
+            conn->deadline = (uint32_t)now() + conn->rto;
         }
 
         // If close was requested, send FIN only after there are no unsent or unacknowledged data bytes. FIN consumes one sequence number and moves the connection to FIN_WAIT
@@ -227,27 +231,22 @@ implementation {
                 conn->sndNxt++;
                 conn->finSent = TRUE;
                 conn->state = ST_FIN_WAIT;
-                conn->deadline = (uint32_t)now()+RTO;
+                conn->deadline = (uint32_t)now()+conn->rto;
                 conn->retries = 0;
                 dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu %hu:%hhu->%hu:%hhu FIN_TX seq=%hu\n", (uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->finSeq);
                 dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu STATE FIN_WAIT conn=%hu:%hhu->%hu:%hhu\n", (uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort);
             } else if (!conn->deadline)
-                conn->deadline = (uint32_t)now() + RTO;
+                conn->deadline = (uint32_t)now() + conn->rto;
         }
 
         // Data is queued but IP send failed; retry on the next timeout
         if (conn->txLen && conn->peerWnd>0 && conn->txFlight == 0 && !conn->deadline)
-            conn->deadline = (uint32_t)now() + RTO;
+            conn->deadline = (uint32_t)now() + conn->rto;
     }
 
-    // Copy into the send buffer, then try to transmit immediately
-    // dataAccepted is capped so the test client cannot enqueue past 32764
+    // Copy into the send buffer, then try to transmit immediately.
     uint16_t queueBytes(conn_t *conn, uint8_t *data, uint16_t len) {
-        uint16_t queued = 0, remaining;
-        remaining = (conn->dataAccepted >= 32764) ? 0 : (32764 - conn->dataAccepted);
-
-        if (len > remaining)
-            len = remaining;
+        uint16_t queued = 0;
 
         while (queued < len && conn->txUsed < CAP) {
             conn->tx[(conn->txBase+conn->txUsed) % CAP] = data[queued++];
@@ -255,16 +254,31 @@ implementation {
             conn->txLen++;
         }
 
-        conn->dataAccepted += queued;
+        if (conn->dataAccepted <= 0xffff - queued)
+            conn->dataAccepted += queued;
+        else
+            conn->dataAccepted = 0xffff;
         pump(conn);
         return queued;
     }
 
     // Bind only on this node, and only before listen/connect
     // Validates that the socket is unused for connection setup, binds to this node's address, and records the local port
-    error_t bindConn(socket_t fd, socket_addr_t *addr) {
-        if (fd >= NCONN || !conns[fd].used || conns[fd].state != ST_CLOSED || addr->addr != TOS_NODE_ID || addr->port == 0)
-            return FAIL;
+    int8_t bindConn(socket_t fd, socket_addr_t *addr) {
+        uint8_t i;
+        if (fd >= NCONN || !conns[fd].used || addr == NULL)
+            return SOCKET_INVALID;
+
+        if (conns[fd].state != ST_CLOSED || conns[fd].localPort != 0)
+            return SOCKET_BAD_STATE;
+
+        if (addr->addr != TOS_NODE_ID || addr->port == 0 || addr->port == ROOT_SOCKET_PORT)
+            return SOCKET_BAD_STATE;
+
+        for (i = 0; i < NCONN; i++)
+            if (i != fd && conns[i].used && conns[i].local == addr->addr
+                && conns[i].localPort == addr->port)
+                return SOCKET_ADDR_IN_USE;
 
         conns[fd].local = addr->addr;
         conns[fd].localPort = addr->port;
@@ -273,13 +287,18 @@ implementation {
 
     // Client handshake: SYN consumes one sequence number (ISS = 1)
     // Validates the peer and tuple, sets the client's initial sequence number to 1, changes state to SYN_SENT, sends SYN, and sets the timeout
-    error_t connectConn(socket_t fd, socket_addr_t *addr) {
-        if (fd >= NCONN || !conns[fd].used || conns[fd].localPort == 0 || addr->addr == 0
-            || addr->addr > 255 || addr->port == 0)
-            return FAIL;
+    int8_t connectConn(socket_t fd, socket_addr_t *addr) {
+        if (fd >= NCONN || !conns[fd].used || addr == NULL)
+            return SOCKET_INVALID;
+
+        if(conns[fd].state != ST_CLOSED || conns[fd].localPort == 0)
+            return SOCKET_BAD_STATE;
+
+        if(addr->addr == 0 || addr->addr >= ROOT_SOCKET_ADDR || addr->port == 0 || addr->port == ROOT_SOCKET_PORT || addr->addr == TOS_NODE_ID)
+            return SOCKET_BAD_STATE;
 
         if (lookup(conns[fd].local, conns[fd].localPort, addr->addr, addr->port) >= 0)
-            return FAIL;
+            return SOCKET_ADDR_IN_USE;
 
         conns[fd].remote = addr->addr;
         conns[fd].remotePort = addr->port;
@@ -291,7 +310,7 @@ implementation {
         emit(&conns[fd], F_SYN, conns[fd].sndNxt, 0, NULL, 0);
 
         conns[fd].sndNxt++;
-        conns[fd].deadline = now() + RTO;
+        conns[fd].deadline = now() + conns[fd].rto;
         ensureTimer();
         dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu %hu:%hhu->%hu:%hhu SYN_TX seq=%hu\n", now(), TOS_NODE_ID, conns[fd].local, conns[fd].localPort, conns[fd].remote, conns[fd].remotePort, conns[fd].sndUna);
         dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu STATE SYN_SENT conn=%hu:%hhu->%hu:%hhu\n", now(), TOS_NODE_ID, conns[fd].local, conns[fd].localPort, conns[fd].remote, conns[fd].remotePort);
@@ -301,7 +320,7 @@ implementation {
     // Removes available bytes from the receive ring buffer
     // After reading, send an ACK advertising the newly opened window and enable
     // periodic window probes in case that update is lost
-    // A failed connection record is freed after its unread bytes are drained
+    // Failed records remain addressable until their bounded failure-retention timer expires.
     uint16_t readConn(socket_t fd, uint8_t *buf, uint16_t len) {
         uint16_t copied = 0;
         conn_t *conn;
@@ -325,17 +344,34 @@ implementation {
             sendAck(conn);
         }
 
-        // A failed connection is kept only until the app drains leftover data
-        if (conn->failed && conn->rxLen == 0)
-            memset(conn, 0, sizeof(conn_t));
-
         return copied;
     }
 
     // Mark close; pump() sends FIN once the send buffer is empty
-    error_t closeConn(socket_t fd) {
-        if (fd >= NCONN || !conns[fd].used || conns[fd].state != ST_OPEN)
-            return FAIL;
+    int8_t closeConn(socket_t fd) {
+        uint8_t i;
+        if (fd >= NCONN || !conns[fd].used)
+            return SOCKET_INVALID;
+
+        if (conns[fd].isListener) {
+            // Closing a listener stops new accepts but does not disturb
+            // children whose descriptors have already been delivered.
+            for (i = 0; i < NCONN; i++) {
+                if (conns[i].used && !conns[i].isListener
+                    && conns[i].listenerId == fd && !conns[i].appAccepted) {
+                    conns[i].listenerId = SOCKET_FD_NONE;
+                    conns[i].appAccepted = TRUE;
+                    conns[i].failed = TRUE;
+                    conns[i].rxLen = 0;
+                    conns[i].deadline = (uint32_t)now() + TIME_WAIT_MS;
+                }
+            }
+            memset(&conns[fd], 0, sizeof(conn_t));
+            return SUCCESS;
+        }
+
+        if (conns[fd].state != ST_OPEN)
+            return SOCKET_BAD_STATE;
 
         conns[fd].closeRequested = TRUE;
         conns[fd].producerStopped = TRUE;
@@ -347,51 +383,83 @@ implementation {
         return allocate();
     }
 
-    command error_t Transport.bind(socket_t fd, socket_addr_t *addr) {
+    command int8_t Transport.bind(socket_t fd, socket_addr_t *addr) {
         return bindConn(fd, addr);
     }
 
     // Turn bound socket into a listener
-    command error_t Transport.listen(socket_t fd) {
-        if (fd >= NCONN || !conns[fd].used || conns[fd].localPort == 0)
-            return FAIL;
+    command int8_t Transport.listen(socket_t fd) {
+        if (fd >= NCONN || !conns[fd].used)
+            return SOCKET_INVALID;
+
+        if (conns[fd].state != ST_CLOSED || conns[fd].isListener || conns[fd].localPort == 0)
+            return SOCKET_BAD_STATE;
 
         // Listener stays in the table; incoming SYNs allocate a child socket
         conns[fd].state = ST_LISTEN;
         conns[fd].isListener = TRUE;
+        conns[fd].backlog = SOCKET_BACKLOG_MAX;
         ensureTimer();
         return SUCCESS;
     }
 
-    // Return the first established child of this listening socket, if any
-    command socket_t Transport.accept(socket_t fd) {
+    // Return each established child exactly once. Listener remains active.
+    command int16_t Transport.accept(socket_t fd) {
         uint8_t i;
-        if (fd >= NCONN || !conns[fd].used || !conns[fd].isListener)
-            return 255;
+        if (fd >= NCONN || !conns[fd].used) return SOCKET_INVALID;
+        if (!conns[fd].isListener) return SOCKET_BAD_STATE;
 
         for (i = 0; i < NCONN; i++) {
-            if (conns[i].used && !conns[i].isListener && conns[i].state == ST_OPEN
-                && conns[i].local == conns[fd].local && conns[i].localPort == conns[fd].localPort)
+            if (conns[i].used && !conns[i].isListener && !conns[i].appAccepted
+                && conns[i].listenerId == fd && conns[i].state == ST_OPEN) {
+                conns[i].appAccepted = TRUE;
                 return i;
+            }
         }
-        return 255;
+        return SOCKET_WOULD_BLOCK;
     }
 
-    command error_t Transport.connect(socket_t fd, socket_addr_t *addr) {
+    command int8_t Transport.connect(socket_t fd, socket_addr_t *addr) {
         return connectConn(fd, addr);
     }
 
-    command uint16_t Transport.write(socket_t fd, uint8_t *buff, uint16_t bufflen) {
-        if (fd >= NCONN || !conns[fd].used || conns[fd].state != ST_OPEN || conns[fd].closeRequested)
+    command int16_t Transport.write(socket_t fd, uint8_t *buff, uint16_t bufflen) {
+        uint16_t accepted;
+        if (bufflen == 0)
             return 0;
-        return queueBytes(&conns[fd], buff, bufflen);
+
+        if (fd >= NCONN || !conns[fd].used)
+            return SOCKET_INVALID;
+
+        if (conns[fd].isListener || conns[fd].state != ST_OPEN || conns[fd].closeRequested || buff == NULL)
+            return SOCKET_BAD_STATE;
+
+        accepted = queueBytes(&conns[fd], buff, bufflen);
+        return accepted ? accepted : SOCKET_WOULD_BLOCK;
     }
 
-    command uint16_t Transport.read(socket_t fd, uint8_t *buff, uint16_t bufflen) {
-        return readConn(fd, buff, bufflen);
+    command int16_t Transport.read(socket_t fd, uint8_t *buff, uint16_t bufflen) {
+        uint16_t count;
+        if (bufflen == 0)
+            return 0;
+
+        if (fd >= NCONN || !conns[fd].used)
+            return SOCKET_INVALID;
+
+        if (conns[fd].isListener || (conns[fd].state != ST_OPEN && conns[fd].state != ST_FIN_WAIT && conns[fd].state != ST_TIME_WAIT)
+            || buff == NULL)
+            return SOCKET_BAD_STATE;
+            
+        count = readConn(fd, buff, bufflen);
+        if (count)
+            return count;
+
+        if (conns[fd].failed)
+            return SOCKET_CONN_FAILED;
+        return conns[fd].peerFin ? SOCKET_EOF : SOCKET_WOULD_BLOCK;
     }
 
-    command error_t Transport.close(socket_t fd) {
+    command int8_t Transport.close(socket_t fd) {
         return closeConn(fd);
     }
 
@@ -406,6 +474,54 @@ implementation {
             return FAIL;
 
         memset(&conns[fd], 0, sizeof(conn_t));
+        return SUCCESS;
+    }
+
+    command uint8_t Transport.status(socket_t fd) {
+        if (fd >= NCONN || !conns[fd].used)
+            return SOCKET_STATUS_INVALID;
+
+        if (conns[fd].failed)
+            return SOCKET_STATUS_FAILED;
+
+        return conns[fd].state;
+    }
+
+    command error_t Transport.isEOF(socket_t fd) {
+        if (fd >= NCONN || !conns[fd].used)
+            return FAIL;
+        return conns[fd].peerFin && conns[fd].rxLen == 0 ? SUCCESS : FAIL;
+    }
+
+    command int8_t Transport.closeListener(socket_t fd) {
+        if (fd >= NCONN || !conns[fd].used)
+            return SOCKET_INVALID;
+
+        if (!conns[fd].isListener)
+            return SOCKET_BAD_STATE;
+
+        return closeConn(fd);
+    }
+
+    command error_t Transport.setStreamMode(socket_t fd) {
+        if(fd >= NCONN || !conns[fd].used)
+            return FAIL;
+
+        conns[fd].streamManaged = TRUE;
+        conns[fd].rto = 15000;
+        conns[fd].retryLimit = 20;
+        if(!conns[fd].isListener)
+            conns[fd].sendWindow = DATA_MAX;
+
+        return SUCCESS;
+    }
+
+    command error_t Transport.peer(socket_t fd, uint16_t *address, uint8_t *port) {
+        if(fd >= NCONN || !conns[fd].used || conns[fd].isListener || address == NULL || port == NULL)
+            return FAIL;
+
+        *address = conns[fd].remote;
+        *port = conns[fd].remotePort;
         return SUCCESS;
     }
 
@@ -561,13 +677,23 @@ implementation {
         if (connId < 0 && (flags & F_SYN)) {
             // Only a matching listener may create a connected record. Repeated SYNs
             // match the pending tuple above and retransmit its original SYN-ACK
-            bool listening=FALSE;
+            bool listening = FALSE;
+            uint8_t listener = 255, pending=0;
             for (i = 0; i < NCONN; i++) {
-                if (conns[i].used && conns[i].isListener && conns[i].local == packet->dest && conns[i].localPort == payload[1])
+                if (conns[i].used && conns[i].isListener && conns[i].local == packet->dest && conns[i].localPort == payload[1]) {
                     listening = TRUE;
+                    listener = i;
+                }
             }
 
             if (!listening)
+                return FAIL;
+
+            for (i = 0; i < NCONN; i++)
+                if (conns[i].used && !conns[i].isListener && conns[i].listenerId == listener && !conns[i].appAccepted)
+                    pending++;
+
+            if (pending >= conns[listener].backlog)
                 return FAIL;
 
             connId = allocate();
@@ -581,6 +707,14 @@ implementation {
             conn->remotePort = payload[0];
             conn->state = ST_SYN_RCVD;
             conn->serverSide = TRUE;
+            conn->listenerId = listener;
+            conn->streamManaged = conns[listener].streamManaged;
+            if (conn->streamManaged) {
+                conn->sendWindow=DATA_MAX;
+                conn->rto=conns[listener].rto;
+                conn->retryLimit=conns[listener].retryLimit;
+            }
+
             dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu conn=%hu:%hhu<-%hu:%hhu SYN_RX seq=%hu wnd=%hhu\n", (uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, get16(payload,3),payload[7]);
             applyPauseRule(conn);
 
@@ -593,7 +727,7 @@ implementation {
             conn->sndNxt = conn->sndUna + 1;
             conn->peerWnd = payload[7];
             conn->retries = 0;
-            conn->deadline = now() + RTO;
+            conn->deadline = now() + conn->rto;
             sendSynAck(conn);
             ensureTimer();
             dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu ALLOC conn=%hu:%hhu<-%hu:%hhu state=SYN_RCVD\n", (uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort);
@@ -662,7 +796,7 @@ implementation {
                     conn->txLen = conn->txUsed - conn->txFlight;
                     conn->acknowledged += ackedBytes;
                     conn->retries = 0;
-                    conn->deadline = conn->txFlight ? (uint32_t)now() + RTO : 0;
+                    conn->deadline = conn->txFlight ? (uint32_t)now() + conn->rto : 0;
                     if (conn->testClient)
                         dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu conn=%hu:%hhu->%hu:%hhu TEST_ACKED total=%hu\n",(uint32_t)now(), TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->acknowledged);
                 }
@@ -745,7 +879,7 @@ implementation {
                     pump(conn);
                 }
                 // Test server: drain the receive buffer and check the expected pattern
-                if (!conn->isListener && !conn->testClient && !conn->paused && conn->rxLen && conn->state >= ST_OPEN) {
+                if (!conn->isListener && !conn->testClient && !conn->streamManaged && !conn->paused && conn->rxLen && conn->state >= ST_OPEN) {
                     count = conn->rxLen;
                     if (count > sizeof(user))
                         count = sizeof(user);
@@ -770,8 +904,14 @@ implementation {
                     conn->lastProbe = nowMs;
                 }
 
-                if (conn->deadline && nowMs >= conn->deadline) {
-                    if (conn->state==ST_TIME_WAIT) {
+                if (conn->failed && conn->deadline && nowMs >= conn->deadline) {
+                    if (conn->rxLen == 0) {
+                        dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu CLEANUP conn=%hu:%hhu<-%hu:%hhu reason=FAILURE_RETENTION\n", nowMs, TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort);
+                        memset(conn, 0, sizeof(conn_t));
+                    } else
+                        conn->deadline = nowMs + TIME_WAIT_MS;
+                } else if (conn->deadline && nowMs >= conn->deadline) {
+                    if (conn->state == ST_TIME_WAIT) {
                         // Do not free the slot while the test consumer still has unread bytes; extend TIME_WAIT instead
                         if (conn->rxLen == 0) {
                             if (conn->testClient)
@@ -782,15 +922,11 @@ implementation {
                             memset(conn,0,sizeof(conn_t));
                         } else
                             conn->deadline = nowMs + TIME_WAIT_MS;
-                    } else if (conn->retries >= MAX_RETRIES) {
-                        // Keep the slot until rx[] is drained so test stats can print
+                    } else if (conn->retries >= conn->retryLimit) {
+                        // Preserve the failure status for a bounded interval.
                         dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu FAILURE conn=%hu:%hhu<-%hu:%hhu retries=%hhu accepted=%hu acked=%hu consumed=%hu\n", nowMs, TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->retries, conn->accepted, conn->acknowledged, conn->consumed);
                         conn->failed = TRUE;
-                        conn->deadline = 0;
-                        if (conn->rxLen == 0) {
-                            dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu CLEANUP conn=%hu:%hhu<-%hu:%hhu reason=RETRY_LIMIT\n", nowMs, TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort);
-                            memset(conn, 0, sizeof(conn_t));
-                        }
+                        conn->deadline = nowMs + TIME_WAIT_MS;
                     } else {
                         conn->retries++;
                         if (conn->state == ST_SYN_SENT) {
@@ -820,7 +956,7 @@ implementation {
                             }
                         } else
                             pump(conn);
-                        conn->deadline = nowMs + RTO;
+                        conn->deadline = nowMs + conn->rto;
                         dbg(TRANSPORT_CHANNEL, "t=%lu node=%hu TIMEOUT conn=%hu:%hhu<-%hu:%hhu state=%hhu retry=%hhu outstanding=%hu wnd=%hu\n", nowMs, TOS_NODE_ID, conn->local, conn->localPort, conn->remote, conn->remotePort, conn->state, conn->retries, conn->sndNxt - conn->sndUna, conn->peerWnd);
                     }
                 }

@@ -96,6 +96,26 @@ implementation{
                 signal CommandHandler.testDrop(srcAddr, dstAddr, buff[4], buff[5], buff[6], buff[7] != 0, ((uint16_t)buff[8] << 8) | buff[9], buff[10] != 0, ((uint16_t)buff[11] << 8) | buff[12], buff[13]);
                 break;
 
+            case CMD_STREAM_SERVER:
+                signal CommandHandler.streamServer(srcAddr, buff[2]);
+                break;
+            case CMD_STREAM_CLIENT:
+                signal CommandHandler.streamClient(srcAddr ,buff[4], dstAddr, buff[5], buff[6]);
+                break;
+            case CMD_STREAM_START:
+                signal CommandHandler.streamStart(srcAddr, buff[2]);
+                break;
+            case CMD_STREAM_PAUSE:
+            case CMD_STREAM_RESUME:
+                signal CommandHandler.streamPause(srcAddr, buff[4], dstAddr, buff[5], commandID == CMD_STREAM_PAUSE);
+                break;
+            case CMD_STREAM_HOLD:
+                signal CommandHandler.streamHold(srcAddr, buff[2]);
+                break;
+            case CMD_STREAM_CONTINUE:
+                signal CommandHandler.streamContinue(srcAddr, buff[2]);
+                break;
+
             default:
                 dbg(COMMAND_CHANNEL, "CMD_ERROR: \"%d\" does not match any known commands.\n", msg->id);
                 break;

@@ -6,3 +6,4 @@ build/*
 TOSSIM.py
 _TOSSIMmodule.so
 validation/logs/
+validation/project4/logs/*.full.log

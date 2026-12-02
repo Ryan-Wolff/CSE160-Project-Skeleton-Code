@@ -38,7 +38,7 @@ interface Transport{
     * @return error_t - SUCCESS if you were able to bind this socket, FAIL
     *       if you were unable to bind.
     */
-   command error_t bind(socket_t fd, socket_addr_t *addr);
+   command int8_t bind(socket_t fd, socket_addr_t *addr);
 
    /**
     * Checks to see if there are socket connections to connect to and
@@ -52,7 +52,7 @@ interface Transport{
     *    a destination associated with the destination address and port.
     *    if not return a null socket.
     */
-   command socket_t accept(socket_t fd);
+   command int16_t accept(socket_t fd);
 
    /**
     * Write to the socket from a buffer. This data will eventually be
@@ -69,7 +69,7 @@ interface Transport{
     * @return uint16_t - return the amount of data you are able to write
     *    from the pass buffer. This may be shorter then bufflen
     */
-   command uint16_t write(socket_t fd, uint8_t *buff, uint16_t bufflen);
+   command int16_t write(socket_t fd, uint8_t *buff, uint16_t bufflen);
 
    /**
     * This will pass the packet so you can handle it internally. 
@@ -96,7 +96,7 @@ interface Transport{
     * @return uint16_t - return the amount of data you are able to read
     *    from the pass buffer. This may be shorter then bufflen
     */
-   command uint16_t read(socket_t fd, uint8_t *buff, uint16_t bufflen);
+   command int16_t read(socket_t fd, uint8_t *buff, uint16_t bufflen);
 
    /**
     * Attempts a connection to an address.
@@ -110,7 +110,7 @@ interface Transport{
     * @return socket_t - returns SUCCESS if you are able to attempt
     *    a connection with the fd passed, else return FAIL.
     */
-   command error_t connect(socket_t fd, socket_addr_t * addr);
+   command int8_t connect(socket_t fd, socket_addr_t * addr);
 
    /**
     * Closes the socket.
@@ -121,7 +121,7 @@ interface Transport{
     * @return socket_t - returns SUCCESS if you are able to attempt
     *    a closure with the fd passed, else return FAIL.
     */
-   command error_t close(socket_t fd);
+   command int8_t close(socket_t fd);
 
    /**
     * A hard close, which is not graceful. This portion is optional.
@@ -143,7 +143,13 @@ interface Transport{
     * @return error_t - returns SUCCESS if you are able change the state 
     *   to listen else FAIL.
     */
-   command error_t listen(socket_t fd);
+   command int8_t listen(socket_t fd);
+
+   command uint8_t status(socket_t fd);
+   command error_t isEOF(socket_t fd);
+   command int8_t closeListener(socket_t fd);
+   command error_t setStreamMode(socket_t fd);
+   command error_t peer(socket_t fd, uint16_t *address, uint8_t *port);
 
    command error_t testServer(uint16_t address, uint8_t port);
    command error_t testClient(uint16_t client, uint16_t server, uint8_t srcPort, uint8_t dstPort, uint16_t length, uint8_t mode);
